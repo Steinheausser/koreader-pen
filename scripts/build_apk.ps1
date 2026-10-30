@@ -62,11 +62,8 @@ try {
         Remove-Item -Force $FinalPath
     }
 
-    if (Test-Path ".\gradlew.bat") {
-        .\gradlew.bat $TaskName --stacktrace
-    } else {
-        java -cp "gradle\wrapper\gradle-wrapper.jar" org.gradle.wrapper.GradleWrapperMain $TaskName --stacktrace
-    }
+    # Call the wrapper jar directly: gradlew.bat breaks when the path contains "&" (e.g. "E-Reader & Books").
+    java -cp "gradle\wrapper\gradle-wrapper.jar" org.gradle.wrapper.GradleWrapperMain $TaskName --stacktrace
 
     if ($LASTEXITCODE -ne 0) {
         throw "Gradle build failed with exit code $LASTEXITCODE"
