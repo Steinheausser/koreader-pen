@@ -267,15 +267,44 @@ end
 
 -- Writing ----------------------------------------------------------------------
 
-function InkFile.serializeStroke(s)
-    local head = string.format("{id=%.0f,w=%s,c=%s", s.id, tostring(s.w or 5), tostring(s.c or 0))
-    if s.t then head = head .. string.format(",t=%q", s.t) end
-    if s.u then head = head .. ",u=1" end
-    if s.m then head = head .. string.format(",m=%.0f", s.m) end
-    if s.a then
-        head = head .. string.format(",a=%q,fs=%s", s.a, tostring(s.fs or 0))
+-- Adds the pieces of a stroke to `t`, which has `n` so far; returns how many
+-- there are now. In pieces, because thousands of long strings that differ in
+-- a few characters only collide in LuaJIT's string table: joining them one
+-- stroke at a time once took 50 s instead of 2.
+local function addStroke(t, n, s)
+    t[n + 1], t[n + 2] = "{id=", string.format("%.0f", s.id)
+    t[n + 3], t[n + 4] = ",w=", tostring(s.w or 5)
+    t[n + 5], t[n + 6] = ",c=", tostring(s.c or 0)
+    n = n + 6
+    if s.t then
+        t[n + 1], t[n + 2] = ",t=", string.format("%q", s.t)
+        n = n + 2
     end
-    return head .. ",p={" .. table.concat(s.p, ",") .. "}}"
+    if s.u then
+        n = n + 1
+        t[n] = ",u=1"
+    end
+    if s.m then
+        t[n + 1], t[n + 2] = ",m=", string.format("%.0f", s.m)
+        n = n + 2
+    end
+    if s.a then
+        if s.a:find('[%c"\\]') then
+            t[n + 1], t[n + 2], t[n + 3] = ",a=", string.format("%q", s.a), ""
+        else
+            t[n + 1], t[n + 2], t[n + 3] = ',a="', s.a, '"'
+        end
+        t[n + 4], t[n + 5] = ",fs=", tostring(s.fs or 0)
+        n = n + 5
+    end
+    t[n + 1], t[n + 2], t[n + 3] = ",p={", table.concat(s.p, ","), "}}"
+    return n + 3
+end
+
+function InkFile.serializeStroke(s)
+    local t = {}
+    addStroke(t, 0, s)
+    return table.concat(t)
 end
 
 -- Place of an xpointer in document order as a number: nested fractions of the
@@ -408,12 +437,13 @@ function InkFile.write(put, secs, gone, source)
         else
             local head, m = blockHead(sec), 0
             for j = 1, #list, CHUNK do
-                local t = { head }
+                local t, c = { head }, 1
                 for k = j, math.min(j + CHUNK - 1, #list) do
-                    t[#t + 1] = InkFile.serializeStroke(list[k]) .. ",\n"
+                    c = addStroke(t, c, list[k]) + 1
+                    t[c] = ",\n"
                     if list[k].m and list[k].m > m then m = list[k].m end
                 end
-                t[#t + 1] = BLOCK_END
+                t[c + 1] = BLOCK_END
                 out(table.concat(t))
             end
             n.count, n.m = #list, m
@@ -425,7 +455,10 @@ function InkFile.write(put, secs, gone, source)
                 for j, a in ipairs(order) do
                     local k = InkFile.pathKey(a)
                     n.lo, n.hi = math.min(n.lo, k), math.max(n.hi, k)
-                    lines[j] = string.format("--A %d %.0f %s\n", map[a].count, map[a].last_modified, escape(a))
+                    local l = 4 * j -- in pieces, see addStroke
+                    lines[l - 3] = string.format("--A %d ", map[a].count)
+                    lines[l - 2] = string.format("%.0f ", map[a].last_modified)
+                    lines[l - 1], lines[l] = escape(a), "\n"
                 end
                 anchors[i] = table.concat(lines)
             end

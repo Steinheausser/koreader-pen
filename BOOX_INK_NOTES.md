@@ -481,6 +481,22 @@ be seen on the Boox.
 - The palm size (170) was measured on the X1. It is now set per device and off
   on the Boox, where fingers may report larger values.
 - Large ink files: see "Storage" in PEN_DESIGN.md.
+- Saving a book with much text-anchored ink took up to 50 s on the X1 (20000
+  strokes; 1.3 s now). Thousands of strings with the same length, start and end
+  collide in LuaJIT's string table. `ink_file.lua` therefore joins a block from
+  small pieces and never builds one string per stroke.
+
+Measured on the X1 (2026-12-25), books of 3000 pages (PDF) and 11000 pages (EPUB):
+
+| | October storage | now |
+|---|---|---|
+| open the ink, PDF, 30000 strokes | 4.1 s | 0.012 s |
+| open the ink, PDF, 100000 strokes | 13.7 s | 0.03 s |
+| open the ink, EPUB, 50000 strokes | 6.3 s | 0.024 s |
+| memory after opening, PDF, 100000 strokes | 659 MB | 124 MB |
+
+The first stroke in a large book with old ink converts it: 6 s for the EPUB
+with 50000 strokes, once. A forced stop right after writing lost no stroke.
 
 To check on the Boox, with a book that has a lot of ink:
 

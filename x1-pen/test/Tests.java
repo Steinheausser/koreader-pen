@@ -74,8 +74,8 @@ public final class Tests {
         f.reset();
         check(packets == 33803, "packets: " + packets);
         check(refused == 0, "refused: " + refused);
-        check(n[0] == 197 && n[1] == 197, "strokes: " + n[0] + " down, " + n[1] + " up");
-        check(f.stats.filled == 11, "filled: " + f.stats.filled);
+        check(n[0] == 198 && n[1] == 198, "strokes: " + n[0] + " down, " + n[1] + " up");
+        check(f.stats.filled == 12, "filled: " + f.stats.filled);
         check(n[2] == 0, "points out of range: " + n[2]);
     }
 

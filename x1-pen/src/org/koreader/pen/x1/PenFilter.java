@@ -50,7 +50,22 @@ final class PenFilter {
     private static final float FILL_MIN_LINE_PX = 25, FILL_MAX_PX = 320;
     private static final float FILL_DETOUR = 1.08f, FILL_COS = 0.95f;   // 18 degrees
     private static final float HEADING_PX = 12;
-    private static final int KEEP = 256;                                // reports, about 0.9 s
+    /**
+     * Light curves break too, but there the direction says nothing. In the
+     * recordings, breaks inside them last up to 140 ms with light contact on
+     * both sides; real lifts last longer, turn back or have a firm side. That
+     * is known only later, so the break is drawn when the pen lifts again.
+     */
+    private static final int CURVE_MS = 150;
+    private static final float CURVE_PX = 80, CURVE_DETOUR = 1.35f;
+    /**
+     * A light circle often has contact for part of the way round only. When the
+     * path of the nib before, during and after contact makes one full turn in
+     * one direction, the rest of the circle is drawn along it.
+     */
+    private static final float LOOP_MIN_LINE_PX = 40, LOOP_MEET_PX = 10;
+    private static final int LOOP_FAINT_MS = 8;                         // the shape is evidence enough
+    private static final int KEEP = 1024;                               // reports, about 3.5 s
 
     /** The pen counts as near for this long after its last report. */
     private static final long NEAR_US = 150_000;
@@ -61,12 +76,17 @@ final class PenFilter {
 
     private boolean down;
     private boolean lifting;
+    private boolean erases;
     private long lastUs, lastNearUs = Long.MIN_VALUE / 2;
     private float rawX, rawY, fx, fy, fdx, fdy, lastP;
 
     /** The latest reports in contact, and those since contact was lost. */
-    private final Trail line = new Trail(), hover = new Trail();
-    private boolean fillable;
+    private final Trail line = new Trail();
+    private Trail hover = new Trail(), lead = new Trail();              // lead: before contact
+    private boolean fillable, loopable;
+    private int startPeak;                                              // over FAINT_WINDOW_MS
+    private long startUs;
+    private float[] curve;                                              // break to draw: x, y, x, y ...
 
     private static final class Trail {
         final float[] x = new float[KEEP], y = new float[KEEP];
@@ -129,24 +149,155 @@ final class PenFilter {
                 down = true;
                 lifting = false;
                 stats.strokes++;
+                curve = curveBreak(s);
+                Trail t = lead;
+                lead = hover;
+                hover = t;
+                startUs = s.tUs;
+                startPeak = 0;
                 line.clear();
                 fx = rawX = s.x;
                 fy = rawY = s.y;
                 fdx = fdy = 0;
                 lastUs = s.tUs;
-                out.onPenDown(fx, fy, lastP, s.rubber || (cfg.barrelErases && s.barrel));
+                out.onPenDown(fx, fy, lastP, erases = s.rubber || (cfg.barrelErases && s.barrel));
             } else {
                 smooth(s);
                 out.onPenMove(fx, fy, lastP);
             }
+            if (s.tUs - startUs <= FAINT_WINDOW_MS * 1000L) startPeak = Math.max(startPeak, s.pressure);
             line.add(s);
             hover.clear();
             fillable = cfg.bridgeMs > 0;
+            loopable = false;
         } else {
             if (down) lifting = true;
-            if (!s.inRange) fillable = false;
-            if (fillable) hover.add(s);
+            if (s.inRange) {
+                hover.add(s);
+                if (loopable && !down) closeLoop(s);
+            } else {
+                fillable = loopable = false;
+                hover.clear();
+            }
         }
+    }
+
+    private boolean endsFaint(int ms) {
+        long end = line.t[line.at(line.n - 1)];
+        for (int i = line.n - 1; i >= line.first(); i--) {
+            int k = line.at(i);
+            if (end - line.t[k] > ms * 1000L) break;
+            if (line.p[k] > FAINT) return false;
+        }
+        return true;
+    }
+
+    /** The path from the last contact to this one, if it may be a break in a light curve. */
+    private float[] curveBreak(PenSample s) {
+        if (!fillable || line.n == 0 || hover.n == 0 || hover.n >= KEEP) return null;
+        int end = line.at(line.n - 1), last = hover.n - 1;
+        if (s.tUs - line.t[end] > CURVE_MS * 1000L) return null;
+        double path = Math.hypot(hover.x[0] - line.x[end], hover.y[0] - line.y[end]) + hover.length
+                + Math.hypot(s.x - hover.x[last], s.y - hover.y[last]);
+        if (path < 1 || path > CURVE_PX || path > CURVE_DETOUR * Math.hypot(s.x - line.x[end], s.y - line.y[end])
+                || !endsFaint(FAINT_WINDOW_MS)) return null;
+        float[] c = new float[2 * hover.n + 4];
+        int n = put(c, 0, line, line.n - 1, line.n);
+        n = put(c, n, hover, 0, hover.n);
+        c[n] = s.x;
+        c[n + 1] = s.y;
+        return c;
+    }
+
+    private static int put(float[] to, int n, Trail from, int start, int end) {
+        for (int i = start; i < end; i++) {
+            to[n++] = from.x[from.at(i)];
+            to[n++] = from.y[from.at(i)];
+        }
+        return n;
+    }
+
+    /** Draws the open part of a light circle once the nib has gone all the way round. */
+    private void closeLoop(PenSample s) {
+        if (s.tUs - line.t[line.at(line.n - 1)] > FILL_MS * 1000L || hover.length > 2 * line.length || hover.n >= KEEP) {
+            loopable = false;
+            return;
+        }
+        // Where it meets the line itself: the first quarter of it, from its start on
+        int j = meets(s.x, s.y);
+        if (j >= 0 && closes(line, j)) return;
+        // Or the way to its start
+        double near = LOOP_MEET_PX;
+        j = -1;
+        for (int i = lead.n - 1; i >= lead.first() && startUs - lead.t[lead.at(i)] <= FILL_MS * 1000L; i--) {
+            double d = Math.hypot(s.x - lead.x[lead.at(i)], s.y - lead.y[lead.at(i)]);
+            if (d < near) { near = d; j = i; }
+            else if (j >= 0 && d > LOOP_MEET_PX) break;
+        }
+        if (j >= 0) closes(lead, j);
+    }
+
+    /** The nearest report of the first quarter of the line within reach of a point, or -1. */
+    private int meets(float x, float y) {
+        double near = LOOP_MEET_PX;
+        float along = 0;
+        int best = -1;
+        for (int j = 0; j < line.n && along < line.length / 4; j++) {
+            if (j > 0) along += (float) Math.hypot(line.x[j] - line.x[j - 1], line.y[j] - line.y[j - 1]);
+            double d = Math.hypot(x - line.x[j], y - line.y[j]);
+            if (d < near) { near = d; best = j; }
+        }
+        return best;
+    }
+
+    private boolean closes(Trail t, int j) {
+        int before = t == lead ? lead.n - j : 0, from = t == lead ? 0 : j, open = hover.n + before + 2;
+        float[] round = new float[2 * (open + line.n - from)];
+        int n = put(round, 0, line, line.n - 1, line.n);
+        n = put(round, n, hover, 0, hover.n);
+        if (before > 0) n = put(round, n, lead, j, lead.n);
+        n = put(round, n, line, from, line.n);
+        if (!isRound(round, n / 2)) return false;
+        loopable = fillable = false;
+        draw(java.util.Arrays.copyOf(round, 2 * open));
+        return true;
+    }
+
+    /** True for a closed path that makes one full turn, always to the same side. */
+    private static boolean isRound(float[] c, int n) {
+        float length = 0;
+        for (int i = 1; i < n; i++) length += (float) Math.hypot(c[2 * i] - c[2 * i - 2], c[2 * i + 1] - c[2 * i - 1]);
+        float step = Math.max(5, length / 16);
+        double left = 0, right = 0, first = 0, heading = 0;
+        int chords = 0;
+        float x = c[0], y = c[1];
+        for (int i = 1; i < n; i++) {
+            float dx = c[2 * i] - x, dy = c[2 * i + 1] - y;
+            if (Math.hypot(dx, dy) < step) continue;
+            double h = Math.atan2(dy, dx);
+            if (chords++ == 0) {
+                first = h;
+            } else {
+                double turn = Math.IEEEremainder(h - heading, 2 * Math.PI);
+                if (Math.abs(turn) > 1.4) return false;                 // 80 degrees: a corner
+                if (turn > 0) left += turn; else right -= turn;
+            }
+            heading = h;
+            x = c[2 * i];
+            y = c[2 * i + 1];
+        }
+        double turn = Math.IEEEremainder(first - heading, 2 * Math.PI);
+        if (turn > 0) left += turn; else right -= turn;
+        return chords >= 6 && Math.min(left, right) < 0.9 && Math.abs(Math.abs(left - right) - 2 * Math.PI) < 0.1;
+    }
+
+    /** A stroke of its own for a part of a light line without contact. */
+    private void draw(float[] c) {
+        float p = line.p[line.at(line.n - 1)] / 4096f;
+        stats.filled++;
+        out.onPenDown(c[0], c[1], p, erases);
+        for (int i = 2; i < c.length; i += 2) out.onPenMove(c[i], c[i + 1], p);
+        out.onPenUp();
     }
 
     /** True if this contact picks up a light line where the pen had only lost pressure. */
@@ -189,7 +340,7 @@ final class PenFilter {
         fy = rawY = line.y[end];
         fdx = fdy = 0;
         lastUs = line.t[end];
-        out.onPenDown(fx, fy, lastP, s.rubber || (cfg.barrelErases && s.barrel));
+        out.onPenDown(fx, fy, lastP, erases = s.rubber || (cfg.barrelErases && s.barrel));
         PenSample h = new PenSample();
         for (int i = 0; i < hover.n; i++) {
             h.x = hover.x[i];
@@ -211,7 +362,7 @@ final class PenFilter {
     /** Pen input stopped (link lost, window covered): close any open stroke. */
     void reset() {
         if (down) up();
-        fillable = false;
+        fillable = loopable = false;
         lastNearUs = Long.MIN_VALUE / 2;
     }
 
@@ -223,6 +374,10 @@ final class PenFilter {
         down = false;
         lifting = false;
         out.onPenUp();
+        if (curve != null && startPeak <= FAINT) draw(curve);
+        curve = null;
+        loopable = fillable && line.n <= KEEP && line.length >= LOOP_MIN_LINE_PX && endsFaint(LOOP_FAINT_MS)
+                && meets(line.x[line.at(line.n - 1)], line.y[line.at(line.n - 1)]) < 0;
     }
 
     private float dist(PenSample s) { return (float) Math.hypot(s.x - rawX, s.y - rawY); }
