@@ -2,7 +2,7 @@ local _ = require("gettext")
 
 return {
     name = "boox_pen",
-    fullname = _("Onyx Boox Stylus"),
-    description = _("Hardware-accelerated low-latency stylus annotations for Onyx Boox E-ink readers (Max Lumi, Note, Nova, Tab series)."),
+    fullname = _("Pen annotations"),
+    description = _("Write, highlight and draw on books with the pen, on Onyx Boox devices and the Bigme X1."),
     category = "input",
 }

@@ -13,6 +13,9 @@ local MAX_WIDTH = 24
 -- ~1.0 at typical writing pressure, never below 0.75x the pen width.
 local PRESSURE_BASE = 0.75
 local PRESSURE_GAIN = 0.6
+-- Ballpoint is constant, pencil varies a little; see Renderer.pointWidth
+local PENCIL_BASE = 0.6
+local PENCIL_GAIN = 0.5
 -- Below this radius a diagonal capsule can break into disconnected pixels
 local MIN_RADIUS = 0.71
 
@@ -31,11 +34,33 @@ end
 
 local Renderer = {}
 
+-- Default gray per kind; the kinds are the `t` field of a stroke: nil
+-- fountain, "b" ballpoint, "p" pencil, "h" highlighter.
+Renderer.PENCIL_GRAY = 0x55
+Renderer.HIGHLIGHTER_GRAY = 0xCC
+
 -- Rendered width in px for pen width w (hardware units), normalized
--- pressure p and the user's "ink after lift" weight.
-function Renderer.pointWidth(w, p, weight)
-    local mult = PRESSURE_BASE + PRESSURE_GAIN * (p or 0.5)
-    return min(MAX_WIDTH, max(MIN_WIDTH, w * (weight or 1) * mult))
+-- pressure p and the user's "ink after lift" weight. The live ink of the
+-- backends uses the same formula. `scale` is the zoom the stroke is drawn
+-- at; only strokes at their written size have an upper limit.
+function Renderer.pointWidth(kind, w, p, weight, scale)
+    if kind == "h" then return max(MIN_WIDTH, w * (scale or 1)) end
+    local mult
+    if kind == "b" then
+        mult = 1
+    elseif kind == "p" then
+        mult = PENCIL_BASE + PENCIL_GAIN * (p or 0.5)
+    else
+        mult = PRESSURE_BASE + PRESSURE_GAIN * (p or 0.5)
+    end
+    local px = w * (weight or 1) * mult * (scale or 1)
+    if (scale or 1) == 1 then px = min(MAX_WIDTH, px) end
+    return max(MIN_WIDTH, px)
+end
+
+-- Widest a stroke gets, in screen px, drawn with transform tx
+function Renderer.maxWidth(stroke, tx, weight)
+    return Renderer.pointWidth(stroke.t, stroke.w or 5, 1, weight, tx.ws)
 end
 
 -- All shapes are drawn as horizontal spans through a fill(x, y, w)
@@ -49,11 +74,12 @@ function Renderer.spanFiller(bb, color)
     end
 end
 
--- Span callback writing full coverage (0xFF) straight into an unrotated BB8
+-- Span callback writing `value` (default full coverage, 0xFF) straight into an unrotated BB8
 -- mask: one clipped ffi.fill per span, no blitbuffer call overhead. Also
 -- tracks the bounding box of everything painted; filler.box() returns it
 -- as x0, y0, x1, y1 (exclusive) or nil when nothing was painted.
-function Renderer.maskFiller(mask)
+function Renderer.maskFiller(mask, value)
+    value = value or 0xFF
     local data = ffi.cast("uint8_t*", mask.data)
     local stride = mask.stride
     local mw, mh = mask.w, mask.h
@@ -64,7 +90,7 @@ function Renderer.maskFiller(mask)
         if x < 0 then x = 0 end
         if xe > mw then xe = mw end
         if xe <= x then return end
-        ffi.fill(data + y * stride + x, xe - x, 0xFF)
+        ffi.fill(data + y * stride + x, xe - x, value)
         if x < bx0 then bx0 = x end
         if xe > bx1 then bx1 = xe end
         if y < by0 then by0 = y end
@@ -169,12 +195,15 @@ end
 
 -- Point transform: screen = (o + v * s) per axis. Screen-normalized strokes
 -- use { sx = screen_w, sy = screen_h, ox = 0, oy = 0 }; anchored strokes use
--- the anchor's screen position as origin and the font-size ratio as scale.
+-- the anchor's screen position as origin and the font-size ratio as scale;
+-- strokes in page units the page's origin on screen and the zoom.
+-- `ws` scales the stroke width (nil = 1).
 function Renderer.screenTransform(screen_w, screen_h, ox, oy)
     return { sx = screen_w, sy = screen_h, ox = ox or 0, oy = oy or 0 }
 end
 
--- stroke = { w = pen width, c = gray, p = {x,y,p, ...} }
+-- stroke = { w = pen width, c = gray, t = kind, p = {x,y,p, ...} }
+-- Straight onto bb; a highlighter needs a mask to be see-through (InkLayer).
 function Renderer.renderStroke(bb, stroke, tx, weight)
     Renderer.fillStroke(Renderer.spanFiller(bb, toColor(stroke.c or 0)), stroke, tx, weight)
 end
@@ -185,20 +214,25 @@ function Renderer.fillStroke(fill, stroke, tx, weight)
     if not pts or #pts < 3 then return end
     local base_w = stroke.w or 5
     local n = floor(#pts / 3)
+    local kind, ws = stroke.t, tx.ws
 
     local sx, sy, ox, oy = tx.sx, tx.sy, tx.ox, tx.oy
     local px = ox + pts[1] * sx
     local py = oy + pts[2] * sy
-    local pw = Renderer.pointWidth(base_w, pts[3], weight)
+    local pw = Renderer.pointWidth(kind, base_w, pts[3], weight, ws)
+    -- Points closer than this are skipped; wide highlighter strokes need far
+    -- fewer of them, and each one costs a row of spans per px of width
+    local step2 = kind == "h" and max(0.25, (pw * 0.1) ^ 2) or 0.25
 
     local drew = false
     for i = 2, n do
         local j = (i - 1) * 3 + 1
         local x = ox + pts[j] * sx
         local y = oy + pts[j + 1] * sy
-        local w = Renderer.pointWidth(base_w, pts[j + 2], weight)
+        local w = Renderer.pointWidth(kind, base_w, pts[j + 2], weight, ws)
         local dx, dy = x - px, y - py
-        if dx * dx + dy * dy >= 0.25 then
+        local d2 = dx * dx + dy * dy
+        if d2 >= step2 or (i == n and d2 >= 0.25) then
             -- Radius = half the mean width of the two ends; segments are
             -- only a few px long, so pressure still tapers smoothly.
             fillCapsule(fill, px, py, x, y, (pw + w) / 4)
@@ -214,7 +248,7 @@ function Renderer.fillStroke(fill, stroke, tx, weight)
 end
 
 -- Bounding box {x0, y0, x1, y1} of a stroke's points in its own coordinate
--- space (normalized for page strokes, anchor offsets for anchored ones).
+-- space (see coordinate systems in epub_storage.lua).
 -- Memoized on the stroke as `_b`; the storage serializer never writes it.
 function Renderer.strokeBox(stroke)
     local b = stroke._b
@@ -244,41 +278,26 @@ function Renderer.screenBox(stroke, tx, pad)
     }
 end
 
-function Renderer.renderPageStrokes(bb, strokes, tx, weight)
-    if not strokes or #strokes == 0 then return end
-    for _, stroke in ipairs(strokes) do
-        Renderer.renderStroke(bb, stroke, tx, weight)
-    end
+-- Screen box {x0, y0, x1, y1} covering a stroke drawn with tx, with a margin
+-- so the refresh also wipes the live hardware ink, whose exact width is up to
+-- the firmware.
+function Renderer.inkBox(stroke, tx, weight)
+    return Renderer.screenBox(stroke, tx, math.ceil(Renderer.maxWidth(stroke, tx, weight) / 2) + 6)
 end
 
--- Screen-space bounding box {x, y, w, h} of a set of strokes drawn with
--- transform tx, padded by their maximum rendered width and clamped to the
--- screen. Returns nil for no points.
-function Renderer.strokesBounds(strokes, tx, screen_w, screen_h, weight)
+-- Screen region {x, y, w, h} covering `items` ({stroke=, tx=}, ...), clamped
+-- to the screen; nil when nothing of them is on it.
+function Renderer.itemsBounds(items, screen_w, screen_h, weight)
     local x0, y0, x1, y1 = math.huge, math.huge, -math.huge, -math.huge
-    local maxw = 0
-    for _, stroke in ipairs(strokes) do
-        local pts = stroke.p
-        local wmax = Renderer.pointWidth(stroke.w or 5, 1, weight)
-        if wmax > maxw then maxw = wmax end
-        for j = 1, #pts - 2, 3 do
-            local x, y = pts[j], pts[j + 1]
-            if x < x0 then x0 = x end
-            if x > x1 then x1 = x end
-            if y < y0 then y0 = y end
-            if y > y1 then y1 = y end
-        end
+    for _, it in ipairs(items) do
+        local b = Renderer.inkBox(it.stroke, it.tx, weight)
+        x0, y0 = min(x0, b[1]), min(y0, b[2])
+        x1, y1 = max(x1, b[3]), max(y1, b[4])
     end
-    if x0 > x1 then return nil end
-    -- Extra margin so the refresh also wipes the live hardware ink, whose
-    -- exact pressure-dependent width is up to the firmware.
-    local pad = math.ceil(maxw / 2) + 6
-    local left = max(0, floor(tx.ox + x0 * tx.sx) - pad)
-    local top = max(0, floor(tx.oy + y0 * tx.sy) - pad)
-    local right = min(screen_w, math.ceil(tx.ox + x1 * tx.sx) + pad)
-    local bottom = min(screen_h, math.ceil(tx.oy + y1 * tx.sy) + pad)
-    if right <= left or bottom <= top then return nil end
-    return { x = left, y = top, w = right - left, h = bottom - top }
+    x0, y0 = max(0, floor(x0)), max(0, floor(y0))
+    x1, y1 = min(screen_w, math.ceil(x1)), min(screen_h, math.ceil(y1))
+    if x1 <= x0 or y1 <= y0 then return nil end
+    return { x = x0, y = y0, w = x1 - x0, h = y1 - y0 }
 end
 
 return Renderer

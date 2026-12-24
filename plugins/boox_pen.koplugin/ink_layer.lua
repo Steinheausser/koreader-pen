@@ -7,6 +7,11 @@ grows with the amount of ink.
 
 One unrotated BB8 mask per ink color (0 = no ink, 0xFF = ink), composited
 with colorblitFrom, the C-accelerated path KOReader uses for glyphs.
+
+Highlighter strokes share one more mask, composited first, so it lies under
+the pen ink. It holds 255 - gray and is blended as black with that alpha,
+which is a multiply by gray / 255: text stays readable, and strokes crossing
+each other do not get darker.
 ]]
 
 local BlitBuffer = require("ffi/blitbuffer")
@@ -17,7 +22,7 @@ local InkLayer = {}
 InkLayer.__index = InkLayer
 
 function InkLayer.new(w, h)
-    return setmetatable({ w = w, h = h, masks = {}, key = nil, box = nil }, InkLayer)
+    return setmetatable({ w = w, h = h, masks = {}, hl = nil, key = nil, box = nil }, InkLayer)
 end
 
 local function maskFor(self, color)
@@ -28,6 +33,16 @@ local function maskFor(self, color)
         self.masks[color] = m
     end
     return m
+end
+
+-- Calls fn(mask, color) for every mask in drawing order: highlighter, then
+-- light to dark
+local function eachMask(self, fn)
+    if self.hl then fn(self.hl, 0) end
+    local colors = {}
+    for color in pairs(self.masks) do colors[#colors + 1] = color end
+    table.sort(colors, function(a, b) return a > b end)
+    for _, color in ipairs(colors) do fn(self.masks[color], color) end
 end
 
 local function growBox(self, x0, y0, x1, y1)
@@ -44,8 +59,15 @@ end
 
 -- Rasterizes `stroke` with transform tx into the mask of its color.
 function InkLayer:addStroke(stroke, tx, weight)
-    local color = tonumber(stroke.c) or 0
-    local fill, box = Renderer.maskFiller(maskFor(self, color))
+    local color = math.max(0, math.min(255, tonumber(stroke.c) or 0))
+    local fill, box
+    if stroke.t == "h" then
+        self.hl = self.hl or BlitBuffer.new(self.w, self.h, BlitBuffer.TYPE_BB8)
+        self.hl_used = true
+        fill, box = Renderer.maskFiller(self.hl, 255 - color)
+    else
+        fill, box = Renderer.maskFiller(maskFor(self, color))
+    end
     Renderer.fillStroke(fill, stroke, tx, weight)
     local x0, y0, x1, y1 = box()
     if x0 then growBox(self, x0, y0, x1, y1) end
@@ -56,7 +78,7 @@ local function zeroRect(self, x0, y0, x1, y1)
     x0, y0 = math.max(0, math.floor(x0)), math.max(0, math.floor(y0))
     x1, y1 = math.min(self.w, math.ceil(x1)), math.min(self.h, math.ceil(y1))
     if x1 <= x0 or y1 <= y0 then return end
-    for _, m in pairs(self.masks) do
+    eachMask(self, function(m)
         local data = ffi.cast("uint8_t*", m.data)
         local stride = m.stride
         if x0 == 0 and x1 == self.w and stride == self.w then
@@ -66,7 +88,7 @@ local function zeroRect(self, x0, y0, x1, y1)
                 ffi.fill(data + y * stride + x0, x1 - x0, 0)
             end
         end
-    end
+    end)
 end
 
 -- Erases the ink inside the screen box {x0, y0, x1, y1}. The layer's own
@@ -81,6 +103,7 @@ function InkLayer:clear()
     if b then zeroRect(self, b[1], b[2], b[3], b[4]) end
     self.box = nil
     self.key = nil
+    self.hl_used = nil
 end
 
 -- Paints the ink onto bb, with the layer's origin at (x, y).
@@ -89,9 +112,9 @@ function InkLayer:compose(bb, x, y)
     if not b then return end
     local w, h = b[3] - b[1], b[4] - b[2]
     if w <= 0 or h <= 0 then return end
-    for color, m in pairs(self.masks) do
+    eachMask(self, function(m, color)
         bb:colorblitFrom(m, x + b[1], y + b[2], b[1], b[2], w, h, BlitBuffer.Color8(color))
-    end
+    end)
 end
 
 -- Paints only the part of the ink inside the screen box {x0, y0, x1, y1}
@@ -102,9 +125,9 @@ function InkLayer:composeRect(bb, x, y, r)
     local x0, y0 = math.max(b[1], math.floor(r[1])), math.max(b[2], math.floor(r[2]))
     local x1, y1 = math.min(b[3], math.ceil(r[3])), math.min(b[4], math.ceil(r[4]))
     if x1 <= x0 or y1 <= y0 then return end
-    for color, m in pairs(self.masks) do
+    eachMask(self, function(m, color)
         bb:colorblitFrom(m, x + x0, y + y0, x0, y0, x1 - x0, y1 - y0, BlitBuffer.Color8(color))
-    end
+    end)
 end
 
 function InkLayer:free()
@@ -112,6 +135,11 @@ function InkLayer:free()
         m:free()
         self.masks[color] = nil
     end
+    if self.hl then
+        self.hl:free()
+        self.hl = nil
+    end
+    self.hl_used = nil
     self.box = nil
     self.key = nil
 end

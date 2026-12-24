@@ -86,9 +86,12 @@ interface LuaInterface {
     // Onyx Boox low-latency stylus methods
     fun booxIsSupported(): Boolean
     fun booxIsPenDown(): Boolean
+    fun booxIsStrokeActive(): Boolean
     fun booxSetDrawingMode(enabled: Boolean, excludeRectsJson: String)
     fun booxSetPenWidth(width: Float)
     fun booxSetPenColor(color: Int)
+    fun booxSetPenStyle(style: Int)
+    fun booxSetExcludeRects(excludeRectsJson: String)
     fun booxPollStrokes(): String
     fun booxClearStrokes()
 }

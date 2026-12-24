@@ -22,19 +22,17 @@ class Assets {
     }
 
     fun extract(activity: Activity): Boolean {
-        // Always ensure bundled plugins (such as boox_pen.koplugin) are copied
-        // to both internal app storage and shared /sdcard/koreader/plugins
-        extractBundledPlugins(activity)
-
         return if (isNewBundle(activity)) {
             val startTime = System.nanoTime()
             val result = bootstrap(activity)
             val elapsedTime = System.nanoTime() - startTime
             Log.i(tag, "update installed in ${elapsedTime / 1000000} milliseconds")
             activity.pruneCacheDir()
+            // After bootstrap, which empties filesDir
             extractBundledPlugins(activity)
             result
         } else {
+            extractBundledPlugins(activity)
             true
         }
     }
@@ -64,45 +62,37 @@ class Assets {
             if (installed && stamp.isNotEmpty() && stampFile.exists() && stampFile.readText() == stamp) {
                 return
             }
-            copyAssetFolder(activity.assets, "plugins", internalPlugins.absolutePath)
+            // The old copies go first: files this version no longer has would
+            // stay otherwise. Settings and annotations are not kept there.
+            stampFile.delete()
+            for (plugin in activity.assets.list("plugins") ?: emptyArray()) {
+                val target = File(internalPlugins, plugin)
+                if (target.exists() && !target.deleteRecursively()) {
+                    Log.w(tag, "Could not remove all of ${target.absolutePath}")
+                }
+                copyAsset(activity.assets, "plugins/$plugin", target)
+                Log.i(tag, "Installed bundled plugin ${target.absolutePath}")
+            }
+            // Only reached when everything was copied; tried again at the next
+            // start otherwise
             if (stamp.isNotEmpty()) stampFile.writeText(stamp)
         } catch (e: Exception) {
             Log.e(tag, "Error extracting bundled plugins", e)
         }
     }
 
-    private fun copyAssetFolder(assetManager: AssetManager, fromAssetPath: String, toPath: String): Boolean {
-        return try {
-            val files = assetManager.list(fromAssetPath) ?: return false
-            val toDir = File(toPath)
-            if (!toDir.exists()) toDir.mkdirs()
-            var res = true
-            for (file in files) {
-                val fromSubPath = if (fromAssetPath.isEmpty()) file else "$fromAssetPath/$file"
-                val toSubPath = "$toPath/$file"
-                val subFiles = assetManager.list(fromSubPath)
-                if (subFiles != null && subFiles.isNotEmpty()) {
-                    res = res and copyAssetFolder(assetManager, fromSubPath, toSubPath)
-                } else {
-                    try {
-                        val targetFile = File(toSubPath)
-                        targetFile.parentFile?.mkdirs()
-                        assetManager.open(fromSubPath).use { input ->
-                            FileOutputStream(targetFile).use { output ->
-                                input.copyTo(output)
-                            }
-                        }
-                        Log.i(tag, "Extracted plugin file: $fromSubPath -> $toSubPath")
-                    } catch (e: Exception) {
-                        // Might be empty directory
-                    }
-                }
+    /* Copies a file, or a folder with everything in it. AssetManager.list()
+     * is empty for a file; empty folders do not exist in an APK. */
+    private fun copyAsset(assetManager: AssetManager, from: String, to: File) {
+        val children = assetManager.list(from)
+        if (children.isNullOrEmpty()) {
+            assetManager.open(from).use { input ->
+                FileOutputStream(to).use { output -> input.copyTo(output) }
             }
-            res
-        } catch (e: Exception) {
-            Log.e(tag, "Failed copying asset folder: $fromAssetPath", e)
-            false
+            return
         }
+        if (!to.isDirectory && !to.mkdirs()) throw IOException("cannot create $to")
+        for (child in children) copyAsset(assetManager, "$from/$child", File(to, child))
     }
 
     private fun isNewBundle(context: Context): Boolean {

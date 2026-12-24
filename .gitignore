@@ -3,6 +3,7 @@ output/
 temp_apk_extract/
 *.apk
 *.zip
+*.apk.part
 
 # Gradle and Android build files
 .gradle/
@@ -12,6 +13,9 @@ app/build/
 local.properties
 .idea/
 *.iml
+
+# Copy of plugins/ made by scripts/build_apk.ps1
+android-launcher/assets/plugins/
 
 # Ingested assets and binary libs (handled by scripts/fetch_upstream_koreader.ps1)
 android-launcher/app/libs/

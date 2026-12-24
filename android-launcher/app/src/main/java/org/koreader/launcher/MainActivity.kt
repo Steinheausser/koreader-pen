@@ -171,21 +171,19 @@ class MainActivity : NativeActivity(), LuaInterface,
     }
 
 
+    // The pen contact in progress belongs to the ink session, not to KOReader
+    private var penContactOwned = false
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (OnyxPenBridge.isDrawingActive()) {
-            val toolType = ev.getToolType(0)
-            if (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER) {
-                // If tapped in the top menu bar (top 120px) or bottom status bar (bottom 120px),
-                // allow the event through so the user can interact with menus.
-                val y = ev.y
-                val height = resources.displayMetrics.heightPixels
-                if (y < 120f || y > (height - 120f)) {
-                    return super.dispatchTouchEvent(ev)
-                }
-                // Otherwise consume stylus input so NativeActivity / KOReader's
-                // AInputQueue does not interpret pen strokes as swipe gestures or page turns.
-                return true
+        val toolType = ev.getToolType(0)
+        if (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER) {
+            // Decided once per contact, where it starts, so that KOReader never
+            // gets half of one. Contacts in the menu strips and the exclusion
+            // zones go through; pen strokes must not become swipes or page turns.
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                penContactOwned = OnyxPenBridge.ownsPenAt(ev.x, ev.y, window.decorView.height)
             }
+            if (penContactOwned) return true
         }
         return super.dispatchTouchEvent(ev)
     }
@@ -279,7 +277,7 @@ class MainActivity : NativeActivity(), LuaInterface,
     public override fun onDestroy() {
         Log.v(tag, "onDestroy()")
         unregisterReceiver(event)
-        OnyxPenBridge.onDestroy()
+        OnyxPenBridge.onDestroy(this)
         super.onDestroy()
     }
 
@@ -360,6 +358,15 @@ class MainActivity : NativeActivity(), LuaInterface,
     }
 
     override fun einkUpdate(mode: Int, delay: Long, x: Int, y: Int, width: Int, height: Int) {
+        // Called through JNI, where an exception would end the process
+        try {
+            requestEinkUpdate(mode, delay, x, y, width, height)
+        } catch (e: Throwable) {
+            Log.e(tag, "epd update failed", e)
+        }
+    }
+
+    private fun requestEinkUpdate(mode: Int, delay: Long, x: Int, y: Int, width: Int, height: Int) {
         val rootView = view ?: window.decorView.findViewById<View>(android.R.id.content)
         Log.v(tag, String.format(Locale.US,
             "requesting epd update, mode:%d, delay:%d, [x:%d, y:%d, w:%d, h:%d]",
@@ -368,10 +375,18 @@ class MainActivity : NativeActivity(), LuaInterface,
         if (mode == OnyxPenBridge.PEN_REPAINT_MODE) {
             // Pen-session repaint region from the boox_pen plugin; never a
             // regular EPD mode, so it must not fall through to setEpdMode.
-            OnyxPenBridge.routeRefresh(rootView, delay, x, y, width, height)
+            // The plugin sends a real width and height.
+            OnyxPenBridge.routeRefresh(rootView, delay, x, y, x + width, y + height)
             return
         }
-        if (OnyxPenBridge.routeRefresh(rootView, delay, x, y, width, height)) return
+        // KOReader itself passes the right and bottom edges as "width" and
+        // "height" (framebuffer_android.lua), which is what the Onyx
+        // refreshScreen call in setEpdMode takes.
+        // Its delay waits for the window's content, which the handwriting
+        // repaint does not need; late, it would land on top of a newer page.
+        if (OnyxPenBridge.routeRefresh(rootView, 0L, x, y, width, height) {
+                device.epd.setEpdMode(rootView, mode, 0, x, y, width, height, null)
+            }) return
         device.epd.setEpdMode(rootView, mode, delay, x, y, width, height, null)
     }
 
@@ -878,12 +893,16 @@ class MainActivity : NativeActivity(), LuaInterface,
         return OnyxPenBridge.isSupported()
     }
 
+    override fun booxIsStrokeActive(): Boolean {
+        return OnyxPenBridge.isStrokeActive()
+    }
+
     override fun booxIsPenDown(): Boolean {
         return OnyxPenBridge.isPenActive()
     }
 
     override fun booxSetDrawingMode(enabled: Boolean, excludeRectsJson: String) {
-        OnyxPenBridge.setDrawingMode(this, enabled, excludeRectsJson)
+        OnyxPenBridge.setDrawingMode(enabled, excludeRectsJson)
     }
 
     override fun booxSetPenWidth(width: Float) {
@@ -892,6 +911,14 @@ class MainActivity : NativeActivity(), LuaInterface,
 
     override fun booxSetPenColor(color: Int) {
         OnyxPenBridge.setPenColor(color)
+    }
+
+    override fun booxSetPenStyle(style: Int) {
+        OnyxPenBridge.setPenStyle(style)
+    }
+
+    override fun booxSetExcludeRects(excludeRectsJson: String) {
+        OnyxPenBridge.setExcludeRects(excludeRectsJson)
     }
 
     override fun booxPollStrokes(): String {

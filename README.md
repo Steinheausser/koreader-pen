@@ -1,116 +1,161 @@
-# KOReader for Onyx Boox (Hardware Low-Latency Stylus)
+# KOReader pen annotations for E Ink tablets
 
 Work in progress. Also, this is entirely vibe-coded slop. Please, if you wish to use this, take your usual precautions / avoidance.
 
-Current State: Near-native writing works. However, it has a few large issues that I would say make neoreader still much better. 
-1. It behaves a bit like pen tool in photoshop where it will try to connect the start of your stroke to the end.
-2. No eraser support.
-3. Toggling annotations does not work. they only go away when clearing it.
-4. Long sentences sometimes just have parts disappear. No clue why.
+This project adds handwriting to KOReader. The ink follows the pen without the usual delay, because the device's own pen hardware draws it. The strokes are saved next to the book as vectors.
 
-Aim: Custom KOReader distribution and modular plugin providing **hardware-accelerated, low-latency stylus annotations** on Onyx Boox E-ink devices (tested for **Max Lumi 2020**, **Boox OS 3.5+**, **Android 10+**).
+It has two parts:
 
----
+- `boox_pen.koplugin`, a KOReader plugin that stores, draws, erases and undoes the ink.
+- A modified KOReader Android launcher for Onyx Boox. It gives the plugin access to the Onyx pen SDK.
 
-## The Problem & Solution
+## Devices
 
-### Why standard drawing lags on E-Ink
-Drawing through standard Android touch events (`MotionEvent` / `Canvas`) routes through Android's `SurfaceFlinger` compositor and multiple E-ink waveform refreshes. This introduces a **150ms–300ms lag** behind the pen tip, making handwriting feel sluggish and unnatural.
+| Device | What you install | State |
+|---|---|---|
+| Onyx Boox Max Lumi (2020), Android 10 | The APK built from this repository | Earlier builds were used on the device. The newest changes have not been tested on it, see below. |
+| Other Onyx Boox with a pen | The same APK | Never tried. |
+| Bigme / XRZ X1, Android 11, rooted | Stock KOReader, this plugin, and the pen service of X1 Notes | Tested on the device with recorded pen strokes. Not yet used with a real pen. |
 
-### How this project achieves ~20ms Latency
-This project integrates the official Onyx Boox Pen SDK (`TouchHelper` & `RawInputCallback`):
-1. **Hardware EPD Bypass**: When stylus inking mode is active, Wacom pen strokes are drawn directly by the E-ink controller hardware buffer at ~20ms latency.
-2. **Transparent Overlay**: An overlay `SurfaceView` captures raw inking without interfering with KOReader's underlying rendering loop.
-3. **Seamless Vector Handoff**: When the pen lifts, the vector point stream is handed to KOReader's Lua plugin, which permanently stores it in the book's `.sdr/` sidecar and renders it directly over the page text.
+On other devices the plugin does nothing.
 
----
+## Current state
 
-## Decoupled Architecture (Future-Proof Updates)
+Works on the Max Lumi in earlier builds:
 
-One of the primary goals of this repository is to **never get locked into an outdated KOReader version**:
+- Live ink while writing.
+- Ink is saved per book and drawn again when the book is opened.
+- In EPUBs, ink is attached to the nearest word. It moves with the text when the font size or the layout changes.
+- Rubber end or side button erases whole strokes.
+- Undo, clear page, pen width, show and hide annotations.
+
+New, tried on the X1 with recorded pen strokes, not yet on a Boox:
+
+- Fountain pen, ballpoint, pencil and highlighter. An eraser for whole strokes or for parts of them.
+- Redo, and a lasso to move, copy, cut, delete or restyle ink.
+- A toolbar on the page, a list of all pages with ink, and export.
+
+The design is in [PEN_DESIGN.md](PEN_DESIGN.md).
+
+Known problems:
+
+- A page turn while inking is on refreshes the whole panel, with a flash. The firmware shows nothing else in that mode.
+- Letters can lose parts when you write fast. NeoReader loses them on the same device too, so the cause is below this app.
+
+Not tested on a device yet:
+
+- On the Max Lumi: the reworked pen session in `OnyxPenBridge.kt`: quick switching off and on, sleep and wake, rotation, a stroke cut off by any of these.
+- Pen styles and changing the ink-free areas while a session runs.
+- Erasing while the eraser moves, and erasing without redrawing the page.
+- Replacing an older installed plugin when the APK is updated.
+- On both: night mode, comics (CBZ) and DjVu, a full disk.
+
+More details are in [BOOX_INK_NOTES.md](BOOX_INK_NOTES.md) and [boox-pen-fastpath.md](boox-pen-fastpath.md).
+
+## Use
+
+The small tab at the left edge opens the toolbar. Tap the active tool again for its width and gray. Hold the tab to put it at another edge. "..." has export, clear page, hide ink, pen off, and the position of the toolbar. The same settings are in KOReader's menu under "Pen annotations".
+
+Fingers keep working while the pen is on. After a pen stroke, taps pause for 20 seconds, so that a resting hand turns no page; swipes always work. Contacts as wide as a palm are ignored on the X1; the size of a palm on the Boox still has to be measured. You can change this in the menu.
+
+Export writes next to the book and never changes the book itself:
+
+- Images of the current page or of all pages with ink.
+- For a PDF, a copy with the ink as normal PDF annotations.
+- A text list of the pages with ink.
+
+On the X1, Bigme's floating navigation ball lies above KOReader at the right edge. Keep the toolbar at another edge, or move the ball.
+
+## How it works
 
 ```
-koreaderbooxup/
-├── android-launcher/                  # Fork of android-luajit-launcher
-│   └── app/src/main/java/org/koreader/launcher/
-│       └── device/epd/OnyxPenBridge.kt # Standalone hardware bridge (non-invasive)
-├── plugins/
-│   └── boox_pen.koplugin/             # Standalone Lua plugin (runs in /sdcard/koreader/plugins/)
-│       ├── _meta.lua
-│       ├── main.lua                   # Inking coordinator & UI menus
-│       ├── epub_storage.lua           # Page-level vector persistence in .sdr/
-│       └── renderer.lua               # Fast Bresenham BlitBuffer vector rasterizer
-└── scripts/
-    ├── fetch_upstream_koreader.ps1    # Extracts precompiled assets & .so from official releases
-    └── build_apk.ps1                  # Builds target APK in minutes without C toolchains
+plugins/boox_pen.koplugin/      The plugin. The only copy to edit.
+android-launcher/               Fork of KOReader's android-luajit-launcher
+  app/src/main/java/org/koreader/launcher/
+    device/epd/OnyxPenBridge.kt   Onyx pen SDK: live ink, strokes, eraser, refreshes
+    MainActivity.kt, LuaInterface.kt   The boox* methods the plugin calls
+    Assets.kt                     Installs the bundled plugin
+scripts/
+  fetch_upstream_koreader.ps1   Gets KOReader's assets and libraries from the official APK
+  build_apk.ps1                 Builds the APK
+  boox_android_bindings.lua     Lua side of the boox* methods
+  inject_bindings.ps1           Puts these bindings into KOReader's android.lua
 ```
 
-* **No C/C++ cross-compilation required**: You do not need to compile the massive KOReader C/C++ codebase (MuPDF, crengine, LuaJIT). The project reuses the official precompiled libraries from upstream releases.
-* **Persistent User Storage**: The plugin stores ink data in `<book_path>.sdr/boox_stylus_annotations.lua`. KOReader updates will never touch or erase your annotations.
-* **1-Command Upgrades**: Whenever KOReader releases a monthly update, you simply ingest the new official APK and rebuild the launcher in under 2 minutes.
+1. On a Boox, the firmware draws the live ink straight to the panel. The app only starts and stops this.
+2. The bridge collects the points of every stroke. The plugin asks for new strokes several times a second.
+3. The plugin saves the strokes and draws them into KOReader's page. After a short pause it refreshes that area, and the saved ink replaces the live ink.
 
----
+No C or C++ is compiled. KOReader's own libraries and Lua code come unchanged from the official APK, apart from the bindings added to `android.lua`.
 
-## Features
+### Where the ink is stored
 
-- **Mandatory EPUB Support**: Reflowable EPUB ink annotations mapped to page view geometry using normalized $(x / \text{width}, y / \text{height})$ coordinate vectors.
-- **Hardware Pen Acceleration**: True low-latency inking using Onyx `TouchHelper`.
-- **Top & Bottom Bar Exclusion Zones**: Tapping the top menu or bottom status bar does not leave accidental ink marks.
-- **In-Reader Controls**:
-  - Inking Mode: Toggle On / Off
-  - Pen Widths: Fine (1px), Medium (3px), Bold (5px), Heavy (8px)
-  - Undo: Roll back the last drawn stroke
-  - Clear Page: Clear all ink on current page
-  - Visibility: Toggle ink visibility without deleting data
+In the book's `.sdr` folder:
 
----
+- `boox_stylus_annotations.lua`: all strokes of the book.
+- `boox_stylus_annotations.journal`: changes since that file was last written. It must stay together with the file above.
 
-## Building the Custom APK
+An update of KOReader or of this APK does not touch these files. Back them up anyway.
 
-### Prerequisites
-1. **JDK 17** installed and configured (`JAVA_HOME`).
-2. **Android SDK** installed (`ANDROID_HOME` or `ANDROID_SDK_ROOT`).
-3. PowerShell (on Windows).
+## Build the APK
 
-### Step 1: Ingest Upstream KOReader Assets
-Run the ingestion script to automatically download the latest official ARM64 KOReader release from GitHub and extract its precompiled `.so` libraries and Lua assets:
+You need Windows with PowerShell, the Android SDK (platform 34), and a JDK from 17 to 21. The scripts find an installed JDK and the SDK themselves. The project path may contain spaces and `&`.
 
-```powershell
-.\scripts\fetch_upstream_koreader.ps1
-```
+1. Get KOReader's files:
 
-*(Alternatively, you can provide a local APK: `.\scripts\fetch_upstream_koreader.ps1 -ApkPath "C:\path\to\koreader.apk"`).*
-
-### Step 2: Build the APK
-Compile the launcher with the Onyx Boox SDK:
-
-```powershell
-.\scripts\build_apk.ps1 -BuildType Debug
-```
-
-The resulting package will be output to:
-```
-output\KOReader-Boox-Stylus-Debug.apk
-```
-
-### Step 3: Install on Device
-Connect your Max Lumi via USB with USB Debugging enabled:
-
-```powershell
-adb install -r output\KOReader-Boox-Stylus-Debug.apk
-```
-
----
-
-## How to Update to Future KOReader Releases
-
-When a new KOReader version is released (e.g. `v2026.10`):
-1. Run:
    ```powershell
    .\scripts\fetch_upstream_koreader.ps1
    ```
-2. Run:
+
+   This uses the newest KOReader release. An APK that is already in the project folder is not downloaded again. Without a connection, the newest APK in the project folder is used. Options: `-Offline`, `-ApkPath <file>`.
+
+2. Build:
+
    ```powershell
    .\scripts\build_apk.ps1
    ```
-3. Install the updated APK. Your existing books, settings, and handwritten `.sdr` annotations will remain completely intact.
+
+   The result is `output\KOReader-Boox-Stylus-Debug.apk`. The build before it is kept as `.prev.apk`. Options: `-JavaHome <folder>`, `-MaxWorkers <n>`, `-LowPriority`, `-BuildType Release`. A Release APK is not signed, so you must sign it before you can install it.
+
+3. Install:
+
+   ```powershell
+   adb install -r output\KOReader-Boox-Stylus-Debug.apk
+   ```
+
+If Windows refuses to run the scripts, start them with `powershell -ExecutionPolicy Bypass -File scripts\build_apk.ps1`.
+
+Every build copies `plugins/` to `android-launcher/assets/plugins/`, without `tests` folders. That copy is not in git. Do not edit it, the next build replaces it.
+
+The debug APK has its own app ID (`org.koreader.launcher.debug`), so it installs next to the official KOReader. Both use the same `koreader` folder on the device.
+
+### The plugin on a Boox
+
+The APK brings the plugin with it. At the first start after an update, it replaces the plugin in the app's private storage. It also deletes `koreader/plugins/boox_pen.koplugin` from the shared storage, because KOReader would load both copies. Do not put your own copy there.
+
+### The plugin on the X1
+
+The X1 needs no special KOReader. The plugin brings a small Java part (`backends/x1pen.dex`) that draws the live ink with the vendor's own ink service. It gets the pen from `x1pend`, the root service of X1 Notes.
+
+1. Install X1 Notes from the `x1-notes` folder of the X1 project: `install.ps1`.
+2. Copy the plugin to the X1 and restart KOReader:
+
+   ```powershell
+   adb push plugins\boox_pen.koplugin /sdcard/koreader/plugins/
+   ```
+
+If the pen service is not running, the plugin says so and KOReader works as usual. How this part works, how to build and how to test it: [x1-pen/README.md](x1-pen/README.md).
+
+### One book on both devices
+
+Copy or sync the book together with its `.sdr` folder. Ink in EPUBs is tied to the words and ink in PDFs to the page, so it lands in the right place on either screen. If Syncthing sets aside a conflict copy of the ink file, the plugin merges it the next time the book is opened.
+
+Two files with the same name in one folder, such as `x.pdf` and `x.cbz`, share one `.sdr` folder and so one ink file. Keep such files in separate folders.
+
+## Update to a new KOReader release
+
+On the X1, update KOReader as usual. On a Boox, run both scripts again and install the new APK.
+
+- On a Boox, do not use the update function inside KOReader. It offers the official APK, which has no pen support.
+- The launcher's Kotlin code does not come from the official APK. If a new KOReader needs new launcher functions, they must be merged into `android-launcher/` by hand.
+- If KOReader changes the part of `android.lua` that the script looks for, the script stops with an error and leaves the old files in place.
