@@ -25,7 +25,11 @@ public final class Bridge {
             if (old instanceof Runnable) ((Runnable) old).run();
             Class.forName("com.xrz.HandwrittenClient");
             Ink i = new Ink(a);
-            System.getProperties().put(OWNER, (Runnable) i::destroy);
+            Popups p = new Popups(a);
+            System.getProperties().put(OWNER, (Runnable) () -> {
+                i.destroy();
+                p.destroy();
+            });
             ink = i;
             return "";
         } catch (Throwable t) {

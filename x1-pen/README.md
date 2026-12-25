@@ -24,6 +24,7 @@ Fast ink and palm rejection for stock KOReader on the Bigme/XRZ X1.
 |---|---|
 | `Bridge.java` | static methods called from Lua |
 | `Ink.java` | threads, canvas, live drawing |
+| `Popups.java`, `PopupsOff.java` | no Android popups while KOReader is in front |
 | `Path.java` | one stroke; the width formula, which must match `renderer.pointWidth` |
 | `PenLink.java` | connection to the daemon |
 | `PenSample.java`, `PenFilter.java` | copies from `x1-notes`; only the package differs |

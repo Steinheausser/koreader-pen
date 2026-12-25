@@ -63,6 +63,7 @@ backend:setExclude(rects)        -- { {x=,y=,w=,h=}, ... } screen px: no ink her
 backend:poll()                   -- array of raw strokes since the last call, or nil
 backend:penState()               -- "away" | "near" | "down"
 backend:isPenActive()            -- down, near, or lifted less than 400 ms ago
+backend:appStarted()             -- optional. At plugin start, in the file manager too.
 backend:screenUpdated(x, y, w, h, full)
                                  -- after KOReader sent this screen rect to the panel;
                                  -- full = by a full (flashing) refresh

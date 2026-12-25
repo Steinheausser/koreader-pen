@@ -120,6 +120,9 @@ end
 
 -- Tests -------------------------------------------------------------------------
 
+X1:appStarted()
+X1:appStarted()
+eq("the bridge is loaded once at app start", taken(), "init(activity) state()")
 local pen = { tool = "pen", width = 5, color = 0, weight = 1 }
 answers.start = false
 eq("no daemon", X1:start{ pen = pen, exclude = {} }, false)

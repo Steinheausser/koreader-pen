@@ -245,6 +245,10 @@ function BooxPen:init()
     if not backend then return end
     followFileMoves()
     self:onDispatcherRegisterActions()
+    if backend.appStarted then
+        local ok, err = pcall(backend.appStarted, backend)
+        if not ok then logger.warn("BooxPen: backend", backend.name, "appStarted failed:", err) end
+    end
     -- Reader only: the file manager has no document to annotate
     if not self.ui or not self.ui.document then return end
     -- A second copy of this plugin (e.g. a stale one in koreader/plugins)

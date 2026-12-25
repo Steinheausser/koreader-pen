@@ -157,6 +157,8 @@ The X1 needs no special KOReader. The plugin brings a small Java part (`backends
    adb push plugins\boox_pen.koplugin /sdcard/koreader/plugins/
    ```
 
+While KOReader is in front, Android shows no popups. A popup that stays, such as "USB debugging connected", would hold the system bar over the page. Notifications still reach the list, and popups come back when you leave KOReader. The pen service does the switching; with an older version of it, popups stay on. After an update of the plugin, run `install.ps1` of X1 Notes again.
+
 If the pen service is not running, the plugin says so and KOReader works as usual. How this part works, how to build and how to test it: [x1-pen/README.md](x1-pen/README.md).
 
 ### One book on both devices

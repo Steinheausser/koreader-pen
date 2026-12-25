@@ -333,6 +333,13 @@ function X1.detect()
     return X1
 end
 
+-- Loading the bridge is enough: it switches Android's popups off while KOReader
+-- is in front, in the file manager too (Popups.java)
+function X1:appStarted()
+    local ok, err = loadBridge()
+    if not ok then logger.warn("X1 pen:", err) end
+end
+
 function X1:start(opts)
     if self.active then
         self:setPen(opts.pen)
