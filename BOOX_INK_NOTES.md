@@ -454,7 +454,7 @@ Still open: the bridge cannot switch the firmware's live ink off for the
 eraser or lasso on the pen tip. The plugin sets the pen to white or thin grey
 instead. How that looks is unchecked.
 
-## Page turns, freezes, crashes (2026-12-24, untested on device)
+## Page turns, freezes, crashes (2026-12-24, tested 2026-12-25, see the next section)
 
 Found by reading the code after reports of slow page turns, a frozen UI and
 crashes with the October build. How large the effect is on the panel can only
@@ -463,7 +463,8 @@ be seen on the Boox.
 - Repaints piled up. In notes mode every refresh of KOReader became its own
   `handwritingRepaint`, and each one updates the whole panel. Requests closer
   than 250 ms to the last repaint are now joined into one over all their
-  regions. A single request still goes out at once. 250 ms is an estimate:
+  regions. A single request still goes out at once. 250 ms was an estimate,
+  500 ms is what the Max Lumi needs (next section):
   `adb shell setprop debug.koreader.boox.repaint_gap <ms>` changes it for the
   next pen session, 0 sends every request.
 - Promoted full refreshes no longer keep KOReader's delay, which put them on
@@ -505,3 +506,59 @@ To check on the Boox, with a book that has a lot of ink:
     adb shell getevent -lt | grep TOUCH_MAJOR        # finger, then palm
     adb logcat -b crash -b main | grep -E "FATAL|JNI|ANR|lua"
     adb shell dumpsys dropbox --print data_app_anr
+
+## Max Lumi stress test and the handwriting scheme (2026-12-25, on-device)
+
+Tested with injected pen and finger events, a PDF of 3000 pages, an EPUB of
+11000 pages, and up to 100000 strokes.
+
+### Why page turns were slow after writing
+
+The first pen-down puts SurfaceFlinger into the handwriting update scheme
+(logcat: `SWEpdcManager setEbcUpdateScheme`, scheme 3). It stays there after
+the pen lifts. In that scheme panel updates never overlap. SurfaceFlinger
+waits for the panel, and `ANativeWindow_lock` in KOReader waits for
+SurfaceFlinger: about 900 ms per page, on the UI thread. This was the slow
+page turn and the frozen UI. It does not depend on the amount of ink.
+
+`setScreenHandWritingPenState(view, 3)` followed by `(view, 2)` leaves the
+scheme in about 20 ms, without a panel update or a flash. The pen stays armed,
+and the next pen-down enters the scheme again in about 5 ms. For tests:
+`service call SurfaceFlinger 16711693 i32 STATE i32 PID`.
+
+`OnyxPenBridge.leaveHandwriting()` does this before a repaint of at least a
+quarter of the view, when the pen has been away for 700 ms. Smaller repaints,
+such as erasing, keep the scheme: outside it they flash the whole panel.
+`adb shell setprop debug.koreader.boox.leave_scheme 0` switches it off for
+the next pen session.
+
+### Other changes
+
+- Repaint gap 500 ms instead of 250, half of that outside the handwriting
+  scheme. Small repaints wait 50 ms, so that KOReader's two updates for a menu
+  become one.
+- Erasing: the first update goes out at once, the next ones together every
+  500 ms (`erase_gap`). One update per erase step blocked the UI for 1.1 s.
+- Taps pause for 2 s after a stroke instead of 20 s (`writing_ms`). The touch
+  panel of the Boox is quiet while the pen is near. Not tried with a real hand.
+
+### Results
+
+| | October build | now |
+|---|---|---|
+| open EPUB, 50000 strokes | 4.2 s, then 20 s frozen | 4.3 s |
+| read the ink of a PDF, 100000 strokes | 9.7 s, 516 MB | 0.025 s, 95 MB |
+| first turn after writing, EPUB, 20000 strokes | 4.6 s frozen | 45 ms |
+| 12 turns in 3 s after writing, pages shown | 7 to 8 | 12 |
+| longest wait per page in these turns | 868 to 1216 ms | 10 to 12 ms, once 178 ms |
+| erase 12 strokes: first visible, all visible | 1.35 s, 2.2 s | 0.15 s, 1.15 s |
+| open the menu after writing | 770 ms, in two parts | 283 ms, in one |
+
+The longest wait after this change is the same as with the pen never used.
+
+- `kill -9` at 0, 0.3 and 0.5 s after the last stroke: no stroke lost.
+- 336 page turns with 100000 strokes: memory levels off, no leak.
+- One wait of 579 ms remains in an EPUB with 50000 strokes at 5 turns per
+  second: KOReader's periodic full refresh together with the firmware's flash.
+- Highlighter, undo, lasso, toolbar and writing in landscape work.
+- Not tested: a real pen, a resting hand, sleep during a stroke.

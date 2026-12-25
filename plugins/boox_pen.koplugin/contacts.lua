@@ -22,11 +22,15 @@ local Contacts = {
     EDGE_ZONE = 120,
     GUARD_MS = 400,
     ASK_MS = 25,            -- the state of the pen is asked for this often
-    WRITING_MS = 20000,     -- "auto": no taps for so long after a pen stroke
+    -- "auto": no taps for so long after a pen stroke; a backend may set its
+    -- own `writing_ms`
+    WRITING_MS = 20000,
     SWIPE_MIN = 0.12,       -- of the screen width
     SWIPE_MAX_MS = 1000,
     SWIPE_MAX_BEND = 1.3,   -- length of the path / distance between its ends
 }
+
+local DEFAULT_WRITING_MS = Contacts.WRITING_MS
 
 -- Decisions, without any state ------------------------------------------------
 
@@ -263,6 +267,7 @@ function Contacts.install(opts)
     host = opts
     asked_ms = nil
     Contacts.PALM_SIZE = opts.backend and opts.backend.palm_size or math.huge
+    Contacts.WRITING_MS = opts.backend and opts.backend.writing_ms or DEFAULT_WRITING_MS
     if hooked then return end
     hooked = true
     ffi = require("ffi")

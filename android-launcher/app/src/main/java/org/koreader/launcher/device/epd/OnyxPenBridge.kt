@@ -60,8 +60,17 @@ object OnyxPenBridge {
     // How long the pen still counts as active after a lift
     private const val PEN_LIFT_GRACE_MS = 400L
 
-    // Least time between two handwriting repaints (an estimate, not measured)
-    private const val REPAINT_GAP_MS = 250L
+    // Least time between two handwriting repaints. Measured on a Max Lumi:
+    // closer together, they queue up and block KOReader for up to a second.
+    private const val REPAINT_GAP_MS = 500L
+
+    // A repaint of at least 1/4 of the screen is a page turn or a menu, once
+    // the pen has been away for longer than the pen-up refresh takes to come
+    private const val BIG_REPAINT = 4
+    private const val PEN_AWAY_MS = 700L
+
+    // How long a small repaint waits for others, when nobody is writing
+    private const val JOIN_MS = 50L
 
     // Points closer than this (squared px) to the previous one are skipped
     private const val MIN_STEP_SQ = 9.0f
@@ -318,6 +327,7 @@ object OnyxPenBridge {
         // The width the stroke starts with; the setting may change meanwhile
         strokeWidth = "w=" + fmt(currentStrokeWidth)
         eraseGotMoves = false
+        handwritingEntered = true
         penDown = true
         lastPenEventUptime = SystemClock.uptimeMillis()
     }
@@ -595,7 +605,9 @@ object OnyxPenBridge {
     private fun openSession(surfaceView: SurfaceView) {
         notesMode = boolProp("debug.koreader.boox.notes_mode", true)
         repaintGap = longProp("debug.koreader.boox.repaint_gap", REPAINT_GAP_MS)
-        Log.i(TAG, "session flags notesMode=$notesMode repaintGap=$repaintGap")
+        leaveOnBigRepaint = boolProp("debug.koreader.boox.leave_scheme", true)
+        handwritingEntered = false
+        Log.i(TAG, "session flags notesMode=$notesMode repaintGap=$repaintGap leaveScheme=$leaveOnBigRepaint")
 
         sessionId++
         val helper = TouchHelper.create(surfaceView, true, SessionCallback(sessionId))
@@ -861,7 +873,12 @@ object OnyxPenBridge {
             repaintView = view
             if (fallback != null) repaintFallbacks.add(fallback)
             val now = SystemClock.uptimeMillis()
-            val due = maxOf(now + delay.coerceAtLeast(0L), lastRepaintUptime + repaintGap)
+            // In the normal scheme updates may overlap
+            val gap = if (handwritingEntered) repaintGap else repaintGap / 2
+            var due = maxOf(now + delay.coerceAtLeast(0L), lastRepaintUptime + gap)
+            // A menu comes as several regions, the small one first: without
+            // this it went out alone and the rest had to wait for the gap
+            if (!repaintFull && !isBig(view, repaintRegion) && penAway(now)) due = maxOf(due, now + JOIN_MS)
             // Never later than already planned, or fast turns would starve it
             if (repaintDue == 0L || due < repaintDue) {
                 repaintDue = due
@@ -871,6 +888,39 @@ object OnyxPenBridge {
         }
         return true
     }
+
+    /**
+     * UI thread. The first pen-down of a session switches the panel to the
+     * handwriting scheme, and it stays there after the pen has lifted. Its
+     * updates never overlap: each one holds up SurfaceFlinger until the panel
+     * is done, and with it KOReader, which waits up to a second for a free
+     * window buffer (ANativeWindow_lock). Page turns after writing crawled.
+     *
+     * Pausing the pen in SurfaceFlinger (state 3) brings the normal scheme
+     * back without a panel update, and state 2 arms the pen again: this is
+     * how it is between opening a session and the first stroke. The raw input
+     * reader is not touched, and the next pen-down enters the scheme as usual.
+     */
+    private fun leaveHandwriting() {
+        if (!handwritingEntered || !leaveOnBigRepaint || isStrokeActive()) return
+        if (!penAway(SystemClock.uptimeMillis())) return
+        val view = overlaySurfaceView ?: return
+        handwritingEntered = false
+        guarded("leaving the handwriting scheme") {
+            EpdController.setScreenHandWritingPenState(view, 3)
+            EpdController.setScreenHandWritingPenState(view, 2)
+        }
+    }
+
+    private fun penAway(now: Long): Boolean = !penDown && now - lastPenEndUptime >= PEN_AWAY_MS
+
+    private fun isBig(view: View, r: Rect): Boolean =
+        r.width().toLong() * r.height() >= view.width.toLong() * view.height / BIG_REPAINT
+
+    // A pen went down since the panel was last in the normal scheme
+    @Volatile private var handwritingEntered = false
+    // adb shell setprop debug.koreader.boox.leave_scheme 0: stay in it
+    @Volatile private var leaveOnBigRepaint = true
 
     private val repaintLock = Any()
     private val repaintRegion = Rect()
@@ -902,6 +952,7 @@ object OnyxPenBridge {
         if (!isDrawingActive || isPaused) {
             guarded("refresh after the session") { fallbacks.forEach { it() } }
         } else {
+            if (isBig(view, region)) leaveHandwriting()
             guarded("handwritingRepaint") {
                 EpdController.handwritingRepaint(view, region.left, region.top, region.right, region.bottom)
             }
@@ -921,6 +972,7 @@ object OnyxPenBridge {
         overlaySurfaceView?.let { view ->
             guarded("leaving scribble mode") { EpdController.leaveScribbleMode(view) }
             guarded("pen state 3") { EpdController.setScreenHandWritingPenState(view, 3) }
+            handwritingEntered = false
         }
     }
 

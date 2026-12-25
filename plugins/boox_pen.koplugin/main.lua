@@ -640,6 +640,7 @@ function BooxPen:onCloseDocument()
     -- After the session: it may have ended with a lasso
     if self.selection_frame then UIManager:close(self.selection_frame) end
     if self.pen_up_refresh then UIManager:unschedule(self.pen_up_refresh) end
+    if self.erase_refresh then UIManager:unschedule(self.erase_refresh) end
     if self.quiet_work then UIManager:unschedule(self.quiet_work) end
     if self.unhookEvents then self.unhookEvents() end
     self.pending_refresh = nil
@@ -1125,10 +1126,34 @@ function BooxPen:addPending(region)
     self.pending_refresh = unionRegion(self.pending_refresh, region)
 end
 
+-- Refreshes what the eraser took away: at once, but no more often than the
+-- backend's `erase_gap` (seconds) allows. The rest goes out as one update.
+function BooxPen:showErased()
+    local gap = self.backend and self.backend.erase_gap or 0
+    local wait = self.erase_shown and gap - time.to_s(time.monotonic() - self.erase_shown) or 0
+    if wait <= 0 then
+        self.erase_shown = time.monotonic()
+        self:flushPenUpRefresh(true)
+        return
+    end
+    if not self.erase_refresh then
+        self.erase_refresh = function()
+            self.erase_shown = time.monotonic()
+            self:flushPenUpRefresh(true)
+        end
+    end
+    -- Not put off by the next piece of the eraser's path
+    UIManager:unschedule(self.erase_refresh)
+    UIManager:scheduleIn(wait, self.erase_refresh)
+end
+
 -- force: refresh now even if the pen is still active (session ending)
 function BooxPen:flushPenUpRefresh(force)
     if self.pen_up_refresh then
         UIManager:unschedule(self.pen_up_refresh)
+    end
+    if self.erase_refresh then
+        UIManager:unschedule(self.erase_refresh)
     end
     local region = self.pending_refresh
     if not region then return end
@@ -1378,7 +1403,7 @@ function BooxPen:ingestStrokes(strokes)
         -- just before goes out with it.
         self:addPending(erased)
         self.pending_erase, self.pending_painted = true, false
-        self:flushPenUpRefresh(true)
+        self:showErased()
     elseif n_added > 0 then
         self:schedulePenUpRefresh()
     end

@@ -20,7 +20,7 @@ It has two parts:
 
 | Device | What you install | State |
 |---|---|---|
-| Onyx Boox Max Lumi (2020), Android 10 | The APK built from this repository | Earlier builds were used on the device. The newest changes have not been tested on it, see below. |
+| Onyx Boox Max Lumi (2020), Android 10 | The APK built from this repository | Used with a real pen in earlier builds. The current build was tested on the device with injected pen strokes and very large books, not yet with a real pen. |
 | Other Onyx Boox with a pen | The same APK | Never tried. |
 | Bigme / XRZ X1, Android 11, rooted | Stock KOReader, this plugin, and the pen service of X1 Notes | Tested on the device with recorded pen strokes. Not yet used with a real pen. |
 
@@ -36,7 +36,7 @@ Works on the Max Lumi in earlier builds:
 - Rubber end or side button erases whole strokes.
 - Undo, clear page, pen width, show and hide annotations.
 
-New, tried on the X1 with recorded pen strokes, not yet on a Boox:
+New, tried on the X1 and the Max Lumi with recorded or injected pen strokes:
 
 - Fountain pen, ballpoint, pencil and highlighter. An eraser for whole strokes or for parts of them.
 - Redo, and a lasso to move, copy, cut, delete or restyle ink.
@@ -44,16 +44,22 @@ New, tried on the X1 with recorded pen strokes, not yet on a Boox:
 
 The design is in [PEN_DESIGN.md](PEN_DESIGN.md).
 
+- Page turns after writing are as fast as without the pen on the Max Lumi. Twelve quick turns in 3 seconds all appear. Earlier builds showed 7 or 8 of them and stopped for up to 1.2 seconds per page.
+- Books with a lot of ink open without a freeze. An EPUB with 50000 strokes used to freeze for 20 seconds.
+- Erased strokes start to disappear after about 0.15 seconds on the Max Lumi.
+
+The numbers are in [BOOX_INK_NOTES.md](BOOX_INK_NOTES.md).
+
 Known problems:
 
-- A page turn while inking is on refreshes the whole panel, with a flash. The firmware shows nothing else in that mode.
+- The first change in a large book with ink from an old version takes up to 10 seconds, once. The ink is converted then.
+- On the Max Lumi, a very fast series of page turns can still stop once for about half a second, at KOReader's regular full refresh.
 - Letters can lose parts when you write fast. NeoReader loses them on the same device too, so the cause is below this app.
 
 Not tested on a device yet:
 
-- On the Max Lumi: the reworked pen session in `OnyxPenBridge.kt`: quick switching off and on, sleep and wake, rotation, a stroke cut off by any of these.
-- Pen styles and changing the ink-free areas while a session runs.
-- Erasing while the eraser moves, and erasing without redrawing the page.
+- The current build with a real pen and a resting hand, on either device.
+- On the Max Lumi: sleep and wake during a stroke, and quick switching of the pen off and on.
 - Replacing an older installed plugin when the APK is updated.
 - On both: night mode, comics (CBZ) and DjVu, a full disk.
 
@@ -63,7 +69,7 @@ More details are in [BOOX_INK_NOTES.md](BOOX_INK_NOTES.md) and [boox-pen-fastpat
 
 The small tab at the left edge opens the toolbar. Tap the active tool again for its width and gray. Hold the tab to put it at another edge. "..." has export, clear page, hide ink, pen off, and the position of the toolbar. The same settings are in KOReader's menu under "Pen annotations".
 
-Fingers keep working while the pen is on. After a pen stroke, taps pause for 20 seconds, so that a resting hand turns no page; swipes always work. Contacts as wide as a palm are ignored on the X1; the size of a palm on the Boox still has to be measured. You can change this in the menu.
+Fingers keep working while the pen is on. After a pen stroke, taps pause for 20 seconds on the X1 and 2 seconds on the Boox, so that a resting hand turns no page; swipes always work. Contacts as wide as a palm are ignored on the X1; the size of a palm on the Boox still has to be measured. You can change this in the menu.
 
 Export writes next to the book and never changes the book itself:
 

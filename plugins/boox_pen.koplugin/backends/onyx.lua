@@ -34,6 +34,14 @@ local Onyx = {
     -- setprop debug.koreader.boox.partial_post 0: post the whole screen to the
     -- Android window on every refresh (stock KOReader), see window_post.lua
     partial_post = true,
+    -- Taps work again this soon after a pen stroke (contacts.lua). The
+    -- touch panel is quiet while the pen is near, so only a hand put down
+    -- right after writing has to be kept out.
+    writing_ms = 2000,
+    -- Seconds between two updates while erasing. Every update takes the panel
+    -- about half a second while the handwriting scheme is active; window posts
+    -- that come faster block KOReader until it has caught up.
+    erase_gap = 0.5,
     active = false,
     pen = nil,
 }
